@@ -1,0 +1,8 @@
+{
+  "appId": "com.addictiveink.contra25d",
+  "appName": "Super Contra 25D",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
