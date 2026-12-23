@@ -1,1 +1,270 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Super Contra 25D</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #070b0d; font-family: system-ui, sans-serif; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #hud {
+      position: fixed; top: 10px; left: 14px; right: 14px;
+      display: flex; justify-content: space-between; color: #eafff2;
+      font-weight: 700; font-size: 14px; text-shadow: 0 2px 6px #000; pointer-events: none;
+    }
+    .pad {
+      position: fixed; bottom: 18px; width: 126px; height: 126px; border-radius: 50%;
+      background: rgba(255,255,255,0.08); border: 2px solid rgba(255,255,255,0.22);
+      touch-action: none;
+    }
+    #joy { left: 22px; }
+    #knob {
+      position: absolute; left: 38px; top: 38px; width: 46px; height: 46px; border-radius: 50%;
+      background: rgba(80, 220, 140, 0.55); border: 2px solid #b8ffd6;
+    }
+    .btns { position: fixed; right: 22px; bottom: 24px; display: flex; gap: 14px; }
+    .btn {
+      width: 74px; height: 74px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.35);
+      color: #fff; font-weight: 800; font-size: 14px; touch-action: none;
+    }
+    #fireBtn { background: rgba(235, 64, 52, 0.78); }
+    #jumpBtn { background: rgba(45, 140, 255, 0.78); }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div id="stats">LIVES: 30 | WEAPON: S-SPREAD | SCORE: 0</div>
+    <div>STAGE 1: JUNGLE BASE</div>
+  </div>
+  <canvas id="c"></canvas>
+  <div id="joy"><div id="knob"></div></div>
+  <div class="btns">
+    <button class="btn" id="jumpBtn">JUMP</button>
+    <button class="btn" id="fireBtn">FIRE</button>
+  </div>
 
+  <script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const hud = document.getElementById('stats');
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // Optional generated graphics (loaded automatically if placed in www/assets/)
+    const bgImg = new Image();
+    let bgLoaded = false;
+    bgImg.onload = () => { bgLoaded = true; };
+    bgImg.src = 'assets/bg.png';
+
+    const playerImg = new Image();
+    let playerLoaded = false;
+    playerImg.onload = () => { playerLoaded = true; };
+    playerImg.src = 'assets/player.png';
+
+    const groundY = () => canvas.height * 0.76;
+    const player = { x: 120, y: 200, vx: 0, vy: 0, w: 42, h: 66, dir: 1, lives: 30, grounded: false, cd: 0, inv: 0 };
+    const keys = {};
+    const bullets = [];
+    const enemies = [];
+    const particles = [];
+    let camX = 0, score = 0, spawnTimer = 0, firing = false;
+
+    window.addEventListener('keydown', e => keys[e.code] = true);
+    window.addEventListener('keyup', e => keys[e.code] = false);
+
+    // Virtual Joystick
+    const joy = document.getElementById('joy');
+    const knob = document.getElementById('knob');
+    let joyVec = { x: 0, y: 0 }, joyId = null;
+
+    joy.addEventListener('pointerdown', e => { joyId = e.pointerId; moveJoy(e); });
+    window.addEventListener('pointermove', e => { if (e.pointerId === joyId) moveJoy(e); });
+    window.addEventListener('pointerup', e => {
+      if (e.pointerId === joyId) { joyId = null; joyVec = { x: 0, y: 0 }; knob.style.transform = 'translate(0,0)'; }
+    });
+    function moveJoy(e) {
+      const r = joy.getBoundingClientRect();
+      const dx = Math.max(-40, Math.min(40, e.clientX - (r.left + r.width / 2)));
+      const dy = Math.max(-40, Math.min(40, e.clientY - (r.top + r.height / 2)));
+      joyVec.x = dx / 40; joyVec.y = dy / 40;
+      knob.style.transform = `translate(${dx}px,${dy}px)`;
+    }
+
+    const fireBtn = document.getElementById('fireBtn');
+    const jumpBtn = document.getElementById('jumpBtn');
+    fireBtn.addEventListener('pointerdown', () => firing = true);
+    fireBtn.addEventListener('pointerup', () => firing = false);
+    fireBtn.addEventListener('pointercancel', () => firing = false);
+    jumpBtn.addEventListener('pointerdown', () => { if (player.grounded) { player.vy = -14.5; player.grounded = false; } });
+
+    function shoot() {
+      const baseAngle = player.dir === 1 ? 0 : Math.PI;
+      const spread = [-0.22, -0.1, 0, 0.1, 0.22];
+      for (const a of spread) {
+        bullets.push({
+          x: player.x + player.dir * 26,
+          y: player.y - 34,
+          vx: Math.cos(baseAngle + a) * 14,
+          vy: Math.sin(baseAngle + a) * 14,
+          life: 75
+        });
+      }
+      player.cd = 10;
+    }
+
+    function spawnEnemy() {
+      const isTank = Math.random() < 0.28;
+      enemies.push({
+        x: camX + canvas.width + 60,
+        y: groundY(),
+        w: isTank ? 80 : 38,
+        h: isTank ? 46 : 56,
+        vx: isTank ? -1.8 : -3.4,
+        hp: isTank ? 6 : 2,
+        tank: isTank
+      });
+    }
+
+    function boom(x, y, color = '#ff9d2e', count = 14) {
+      for (let i = 0; i < count; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 2 + Math.random() * 6;
+        particles.push({ x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 24 + Math.random() * 14, color });
+      }
+    }
+
+    function update() {
+      const moveX = (keys['ArrowRight'] || keys['KeyD'] ? 1 : 0) - (keys['ArrowLeft'] || keys['KeyA'] ? 1 : 0) || (Math.abs(joyVec.x) > 0.25 ? Math.sign(joyVec.x) : 0);
+      if (moveX !== 0) { player.dir = moveX; player.vx = moveX * 5.4; } else { player.vx *= 0.72; }
+      if ((keys['Space'] || keys['KeyW'] || keys['ArrowUp']) && player.grounded) { player.vy = -14.5; player.grounded = false; }
+
+      player.vy += 0.68;
+      player.x = Math.max(camX + 30, player.x + player.vx);
+      player.y += player.vy;
+      if (player.y >= groundY()) { player.y = groundY(); player.vy = 0; player.grounded = true; }
+      if (player.x - camX > canvas.width * 0.45) camX = player.x - canvas.width * 0.45;
+
+      if (player.cd > 0) player.cd--;
+      if (player.inv > 0) player.inv--;
+      if ((firing || keys['KeyJ'] || keys['KeyZ']) && player.cd === 0) shoot();
+
+      spawnTimer++;
+      if (spawnTimer > 72) { spawnEnemy(); spawnTimer = 0; }
+
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        const b = bullets[i];
+        b.x += b.vx; b.y += b.vy; b.life--;
+        if (b.life <= 0) { bullets.splice(i, 1); continue; }
+        for (let j = enemies.length - 1; j >= 0; j--) {
+          const e = enemies[j];
+          if (Math.abs(b.x - e.x) < e.w * 0.6 && b.y > e.y - e.h && b.y < e.y + 8) {
+            e.hp--;
+            boom(b.x, b.y, '#ffe066', 4);
+            bullets.splice(i, 1);
+            if (e.hp <= 0) {
+              boom(e.x, e.y - e.h * 0.5, e.tank ? '#ff595e' : '#ffca3a', 22);
+              score += e.tank ? 300 : 100;
+              enemies.splice(j, 1);
+            }
+            break;
+          }
+        }
+      }
+
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        e.x += e.vx;
+        if (e.x < camX - 100) { enemies.splice(i, 1); continue; }
+        if (player.inv === 0 && Math.abs(player.x - e.x) < (player.w + e.w) * 0.42 && player.y > e.y - e.h * 0.8) {
+          player.lives = Math.max(0, player.lives - 1);
+          player.inv = 70;
+          boom(player.x, player.y - 26, '#ff3b30', 18);
+          if (player.lives === 0) player.lives = 30;
+        }
+      }
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx; p.y += p.vy; p.life--;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+
+      hud.textContent = `LIVES: ${player.lives} | WEAPON: S-SPREAD | SCORE: ${score}`;
+    }
+
+    function draw() {
+      const gY = groundY();
+      if (bgLoaded) {
+        const scroll = (camX * 0.35) % canvas.width;
+        ctx.drawImage(bgImg, -scroll, 0, canvas.width, gY);
+        ctx.drawImage(bgImg, canvas.width - scroll, 0, canvas.width, gY);
+      } else {
+        const sky = ctx.createLinearGradient(0, 0, 0, gY);
+        sky.addColorStop(0, '#0d1b2a');
+        sky.addColorStop(0.65, '#1d3557');
+        sky.addColorStop(1, '#3d5a45');
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = '#12221c';
+        for (let i = -1; i < 12; i++) {
+          const px = ((i * 220 - camX * 0.25) % (canvas.width + 260));
+          ctx.beginPath(); ctx.moveTo(px, gY); ctx.lineTo(px + 90, gY - 190); ctx.lineTo(px + 200, gY); ctx.fill();
+        }
+      }
+
+      // 3D-shaded Ground
+      const groundGrad = ctx.createLinearGradient(0, gY, 0, canvas.height);
+      groundGrad.addColorStop(0, '#2d6a4f');
+      groundGrad.addColorStop(1, '#081c15');
+      ctx.fillStyle = groundGrad;
+      ctx.fillRect(0, gY, canvas.width, canvas.height - gY);
+
+      // Player
+      ctx.save();
+      ctx.translate(player.x - camX, player.y);
+      ctx.globalAlpha = player.inv > 0 && Math.floor(player.inv / 5) % 2 ? 0.45 : 1;
+      if (playerLoaded) {
+        ctx.scale(player.dir, 1);
+        ctx.drawImage(playerImg, -36, -78, 72, 78);
+      } else {
+        ctx.fillStyle = '#00d084';
+        ctx.fillRect(-16, -player.h, player.w, player.h);
+        ctx.fillStyle = '#ffb703';
+        ctx.fillRect(player.dir * 8, -36, player.dir * 26, 9);
+      }
+      ctx.restore();
+
+      // Enemies
+      for (const e of enemies) {
+        ctx.save();
+        ctx.translate(e.x - camX, e.y);
+        ctx.fillStyle = e.tank ? '#8d99ae' : '#e63946';
+        ctx.fillRect(-e.w / 2, -e.h, e.w, e.h);
+        ctx.restore();
+      }
+
+      // Bullets
+      ctx.fillStyle = '#72efdd';
+      for (const b of bullets) {
+        ctx.beginPath(); ctx.arc(b.x - camX, b.y, 4.5, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Particles
+      for (const p of particles) {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - camX, p.y, 5, 5);
+      }
+    }
+
+    function loop() { update(); draw(); requestAnimationFrame(loop); }
+    loop();
+  </script>
+</body>
+</html>
